@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Slideshow a Go Go</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; background: #000; cursor: none; }
+    iframe { pointer-events: none; }
+    #player { position: fixed; left: 50%; top: 50%; overflow: hidden; transform: translate(-50%, -50%) rotate(var(--rotation, 0deg)); }
+    .layer { position: absolute; left: 50%; top: 50%; background: #000; opacity: 0; }
+    .layer.visible { opacity: 1; }
+    video, img, iframe { width: 100%; height: 100%; object-fit: contain; border: 0; }
+    [hidden] { display: none; }
+    #message { position: fixed; inset: 0; display: none; place-items: center; color: white; font: 16px sans-serif; text-align: center; padding: 2rem; }
+    #message.show { display: grid; }
+    button { padding: .7rem 1.2rem; font: inherit; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <main id="player" aria-label="slideshow">
+    <div class="layer"><video muted playsinline preload="auto"></video><img alt="" hidden><iframe title="Embedded webpage" hidden></iframe></div>
+    <div class="layer"><video muted playsinline preload="auto"></video><img alt="" hidden><iframe title="Embedded webpage" hidden></iframe></div>
+  </main>
+  <div id="message" role="status"></div>
+  <script>
+    let loop = [
+	// to start with a blank display when populating from the websocket, set up two dummy entries and delete the others:
+	//{ asset: 0, type: 'none', url: '' },
+	//{ asset: 0, type: 'none', url: '' },
+	{asset:270348,type:"jpg",url:"pexels-pixabay-270348.jpg",fade:1000,duration:5000},
+	{asset:256380,type:"jpg",url:"pexels-pixabay-256380.jpg",fade:1000,duration:5000},
+	{asset:210588,type:"jpg",url:"pexels-pixabay-210588.jpg",fade:1000,duration:5000},
+	{asset:207489,type:"jpg",url:"pexels-pixabay-207489.jpg",fade:1000,duration:5000},
+	{asset:374054,type:"jpg",url:"pexels-burst-374054.jpg",fade:1000,duration:5000},
+	{asset:5087348,type:"mp4",url:"5087348-hd_1920_1080_25fps.mp4",fade:-500},
+	{asset:5657109,type:"mp4",url:"5657109-hd_1920_1080_25fps.mp4",fade:-500},
+	{asset:4615691,type:"mp4",url:"4615691-hd_1920_1080_25fps.mp4",fade:-500},
+	{asset:3805776,type:"mp4",url:"3805776-hd_1920_1080_25fps.mp4",fade:-500},
+	{asset:17648520,type:"mp4",url:"17648520_1920_1080_25fps.mp4",fade:-500},
+    ];
+    const dummy = { asset: '0', type: 'none', url: '' };
+    const isDummy = item => item.type === 'none' && item.url === '';
+    const isImage = item => item.type === 'jpg' || item.type === 'png';
+    const isWebpage = item => item.type === 'www';
+    const players = [...document.querySelectorAll('video')];
+    const message = document.querySelector('#message');
+    const display = document.querySelector('#player');
+    let rotation = 0;
+    function updateLayerRotation(player) {
+      const layer = player.parentElement;
+      const offset = player.loopItem?.rotation || 0;
+      const angle = offset * Math.PI / 180;
+      const cos = Math.abs(Math.cos(angle));
+      const sin = Math.abs(Math.sin(angle));
+      const width = parseFloat(display.style.width);
+      const height = parseFloat(display.style.height);
+      layer.style.width = `${width * cos + height * sin}px`;
+      layer.style.height = `${width * sin + height * cos}px`;
+      layer.style.transform = `translate(-50%, -50%) rotate(${offset}deg)`;
+    }
+    function updateRotation() {
+      const angle = rotation * Math.PI / 180;
+      const cos = Math.abs(Math.cos(angle));
+      const sin = Math.abs(Math.sin(angle));
+      display.style.width = `${window.innerWidth * cos + window.innerHeight * sin}px`;
+      display.style.height = `${window.innerWidth * sin + window.innerHeight * cos}px`;
+      display.style.setProperty('--rotation', `${rotation}deg`);
+      players.forEach(updateLayerRotation);
+    }
+    window.addEventListener('resize', updateRotation);
+    updateRotation();
+    let current = 0, index = 0, transitioning = false, started = false;
+    let pendingLoop = null;
+    let overrideActive = false, transitionVersion = 0, transitionTimer = null;
+    let socket;
+    const reports = [];
+
+    function flushReports() {
+      while (socket && socket.readyState === WebSocket.OPEN && reports.length) {
+        socket.send(JSON.stringify(reports[0]));
+        reports.shift();
+      }
+    }
+    function reportPlayback(player) {
+      const item = player.loopItem;
+      const time = Date.now();
+      const send = () => {
+        reports.push({ asset: item.asset, type: item.type, url: item.url, time,
+          duration: item.duration || (Number.isFinite(player.duration) ? Math.round(player.duration * 1000) : null) });
+        flushReports();
+      };
+      if (isDummy(item) || isImage(item) || isWebpage(item)) {
+        reports.push({ asset: item.asset, type: item.type, url: item.url, time, duration: item.duration || 1000 });
+        flushReports();
+      } else if (player.readyState >= 1) send();
+      else player.addEventListener('loadedmetadata', send, { once: true });
+    }
+
+    function validItem(item) {
+      return item !== null && typeof item === 'object' && !Array.isArray(item) &&
+        Object.keys(item).every(key => ['asset', 'type', 'url', 'fade', 'duration', 'rotation'].includes(key)) &&
+        ['asset', 'type', 'url'].every(key => Object.hasOwn(item, key)) &&
+        (!Object.hasOwn(item, 'fade') || (typeof item.fade === 'number' && Number.isFinite(item.fade))) &&
+        (!Object.hasOwn(item, 'duration') || (typeof item.duration === 'number' && Number.isFinite(item.duration) && item.duration >= 0)) &&
+        (!Object.hasOwn(item, 'rotation') || (typeof item.rotation === 'number' && Number.isFinite(item.rotation))) &&
+        typeof item.url === 'string' && (item.url.trim() || isDummy(item));
+    }
+
+    function playImmediately(item) {
+      ++transitionVersion;
+      clearTimeout(transitionTimer);
+      transitioning = false;
+      const inactive = players[1 - current];
+      inactive.pause();
+      inactive.parentElement.classList.remove('visible');
+      players[current].parentElement.style.transition = 'none';
+      players[current].parentElement.classList.add('visible');
+      prepare(inactive, item);
+      crossfade(true);
+    }
+
+    function connect() {
+      socket = new WebSocket('ws://localhost:8080/ws');
+      socket.addEventListener('open', flushReports);
+      socket.addEventListener('message', event => {
+        try {
+          const data = JSON.parse(event.data);
+          if (data && typeof data.rotation === 'number' && Number.isFinite(data.rotation)) {
+            rotation = data.rotation;
+            updateRotation();
+          }
+          if (Array.isArray(data.loop) && data.loop.every(validItem)) {
+            pendingLoop = data.loop.length ? data.loop.map(item => ({ ...item })) : [{ ...dummy }];
+            if (!transitioning) prepare(players[1 - current], pendingLoop[0]);
+          }
+          if (validItem(data.play)) playImmediately({ ...data.play });
+        } catch (_) { /* Ignore messages that are not valid JSON. */ }
+      });
+      socket.addEventListener('close', () => setTimeout(connect, 1000));
+      socket.addEventListener('error', () => socket.close());
+    }
+    connect();
+
+    function prepare(player, item) {
+      player.pause();
+      const layer = player.parentElement;
+      const image = layer.querySelector('img');
+      const frame = layer.querySelector('iframe');
+      layer.classList.remove('visible');
+      layer.style.transition = 'none';
+      player.loopItem = item;
+      updateLayerRotation(player);
+      player.loop = false;
+      image.hidden = !isImage(item);
+      player.hidden = isImage(item) || isWebpage(item);
+      frame.hidden = !isWebpage(item);
+      if (isWebpage(item)) {
+        player.removeAttribute('src');
+        player.load();
+        frame.src = item.url;
+      } else {
+        frame.removeAttribute('src');
+      }
+      if (isImage(item)) {
+        player.removeAttribute('src');
+        player.load();
+        image.src = item.url;
+      } else if (isDummy(item) || isWebpage(item)) {
+        player.removeAttribute('src');
+        player.load();
+      } else {
+        player.src = item.url;
+        player.load();
+      }
+    }
+    function showError() {
+      //message.textContent = 'Unable to load a video. Check that the local files exist and that your browser permits access to file URLs.';
+      //message.classList.add('show');
+      console.log("Unable to load a video.");
+    }
+    players.forEach(player => {
+      player.addEventListener('error', showError);
+      player.parentElement.querySelector('img').addEventListener('error', showError);
+    });
+    prepare(players[0], loop[0]);
+    prepare(players[1], loop[1]);
+    players[0].parentElement.classList.add('visible');
+
+    async function start() {
+      try {
+        if (isDummy(players[current].loopItem) || isImage(players[current].loopItem) || isWebpage(players[current].loopItem)) {
+          if (isImage(players[current].loopItem)) await players[current].parentElement.querySelector('img').decode();
+          players[current].dummyStarted = performance.now();
+        } else {
+          await players[current].play();
+          players[current].dummyStarted = performance.now();
+        }
+        reportPlayback(players[current]);
+        started = true;
+        message.classList.remove('show');
+        requestAnimationFrame(tick);
+      } catch (error) {
+        if (error.name !== 'NotAllowedError') { showError(); return; }
+        message.replaceChildren();
+        const button = document.createElement('button');
+        button.textContent = 'Play loop';
+        button.addEventListener('click', start, { once: true });
+        message.append(button);
+        message.classList.add('show');
+      }
+    }
+    async function crossfade(immediate = false) {
+      if (transitioning) return;
+      transitioning = true;
+      const version = ++transitionVersion;
+      const outgoing = players[current];
+      const incoming = players[1 - current];
+      const nextLoop = immediate ? null : pendingLoop;
+      if (!immediate) pendingLoop = null;
+      try {
+        if (isDummy(incoming.loopItem) || isImage(incoming.loopItem) || isWebpage(incoming.loopItem)) {
+          if (isImage(incoming.loopItem)) await incoming.parentElement.querySelector('img').decode();
+          incoming.dummyStarted = performance.now();
+        } else {
+          await incoming.play();
+          incoming.dummyStarted = performance.now();
+        }
+        if (version !== transitionVersion) return;
+        reportPlayback(incoming);
+      } catch (error) {
+        if (version !== transitionVersion) return;
+        transitioning = false;
+        showError();
+        return;
+      }
+      current = 1 - current;
+      if (immediate) {
+        overrideActive = true;
+      } else if (nextLoop) {
+        loop = nextLoop;
+        index = 0;
+        overrideActive = false;
+      } else {
+        index = (index + 1) % loop.length;
+        overrideActive = false;
+      }
+      const fadeMs = Math.abs(incoming.loopItem.fade || 0);
+      const incomingLayer = incoming.parentElement;
+      const outgoingLayer = outgoing.parentElement;
+      incomingLayer.style.zIndex = '2';
+      outgoingLayer.style.zIndex = '1';
+      incomingLayer.style.transition = `opacity ${fadeMs}ms linear`;
+      // Commit the initial opacity before beginning the fade.
+      void incomingLayer.offsetWidth;
+      incomingLayer.classList.add('visible');
+      transitionTimer = setTimeout(() => {
+        if (version !== transitionVersion) return;
+        outgoing.pause();
+        outgoingLayer.classList.remove('visible');
+        prepare(outgoing, pendingLoop ? pendingLoop[0] : loop[(index + 1) % loop.length]);
+        transitioning = false;
+      }, fadeMs);
+    }
+    function tick() {
+      if (!started) return;
+      const video = players[current];
+      const dummyPlaying = isDummy(video.loopItem);
+      const imagePlaying = isImage(video.loopItem);
+      const timed = dummyPlaying || imagePlaying || isWebpage(video.loopItem) || video.loopItem.duration > 0;
+      const remaining = timed ? ((video.loopItem.duration || 1000) - (performance.now() - video.dummyStarted)) / 1000
+        : video.duration - video.currentTime;
+      const nextFade = players[1 - current].loopItem.fade || 0;
+      const leadSeconds = !overrideActive && nextFade < 0 ? Math.abs(nextFade) / 1000 : 0;
+      if (!transitioning && Number.isFinite(remaining) &&
+          (remaining <= leadSeconds || (!timed && video.ended))) {
+        crossfade();
+      }
+      requestAnimationFrame(tick);
+    }
+    start();
+  </script>
+</body>
+</html>
