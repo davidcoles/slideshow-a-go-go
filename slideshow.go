@@ -125,6 +125,13 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 }
 
 func prepareLoop(n int) []Item {
+
+	var r int
+
+	if *portrait {
+		r = -90
+	}
+
 	loop := []Item{
 		Item{17648520, "mp4", "17648520_1920_1080_25fps.mp4", -500, 0, 0},
 		Item{3805776, "mp4", "3805776-hd_1920_1080_25fps.mp4", -500, 0, 0},
@@ -136,6 +143,7 @@ func prepareLoop(n int) []Item {
 		Item{210588, "jpg", "pexels-pixabay-210588.jpg", -1000, 5000, 0},
 		Item{256380, "jpg", "pexels-pixabay-256380.jpg", -1000, 5000, 0},
 		Item{270348, "jpg", "pexels-pixabay-270348.jpg", -1000, 5000, 0},
+		Item{123456, "www", "123456.html", -1000, 5000, r},
 	}
 
 	rand.Shuffle(len(loop), func(i, j int) { loop[i], loop[j] = loop[j], loop[i] })
@@ -156,6 +164,8 @@ func onDemand(s string) Item {
 
 	// some funky WebGL pages - override the asset number below if desired
 	switch s {
+	case "weather":
+		url = "123456.html"
 	case "pasta":
 		url = "https://alteredqualia.com/three/examples/webgl_pasta.html"
 	case "ultrawater":
