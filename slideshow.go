@@ -196,6 +196,10 @@ func onDemand(s string) Item {
 		url = "https://codepen.io/strangerintheq/full/bGeRqpz"
 	case "control":
 		url = "https://codepen.io/shubniggurath/full/GRqbBMm"
+	case "showroom":
+		url = "https://jeantimex.github.io/showroom/"
+	case "neon":
+		url = "https://jeantimex.github.io/neon/"
 	}
 
 	return Item{asset, "www", url, -1000, 60000, r}
